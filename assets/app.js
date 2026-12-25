@@ -35,6 +35,10 @@ const initials = name => name.trim().split(/\s+/).slice(0, 2).map(w => w[0]).joi
 const total = (list, key) => list.reduce((t, x) => t + x[key], 0);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const lineTotal = l => { const a = l.qty * l.rate; return a + Math.round(a * l.gst_bp / 10000); };
+// Products are made to order. A stock figure below zero is what production still owes.
+const owed = i => Math.max(0, -i.stock);
+const isLow = i => i.active && i.low_level > 0 && i.stock <= i.low_level;
+const stockText = i => i.stock < 0 ? `${owed(i)} ${i.unit} to produce` : i.stock > 0 ? `${i.stock} ${i.unit} in stock` : 'Made to order';
 
 const ICONS = {
   home: 'M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z',
@@ -55,9 +59,9 @@ const ICONS = {
 const icon = name => raw(`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`);
 
 const TABS = {
-  admin: [['home', 'Dashboard'], ['requests', 'Sales'], ['claims', 'Claims'], ['stock', 'Stock'], ['team', 'Team'], ['company', 'Company']],
+  admin: [['home', 'Dashboard'], ['requests', 'Sales'], ['claims', 'Claims'], ['stock', 'Products'], ['team', 'Team'], ['company', 'Company']],
   sales: [['home', 'Dashboard'], ['requests', 'My sales'], ['sell', 'New sale'], ['claims', 'Expenses']],
-  inventory: [['home', 'Dashboard'], ['requests', 'Requests'], ['stock', 'Stock']],
+  inventory: [['home', 'Dashboard'], ['requests', 'Requests'], ['stock', 'Products']],
 };
 
 const emptyDraft = () => ({ customer_name: '', phone: '', address: '', gstin: '', due_date: '', lines: [] });
@@ -416,21 +420,22 @@ const attention = list => html`${list.filter(a => a[0]).map(([n, text, tab, tone
 function home() {
   const role = S.user.role;
   const pending = S.requests.filter(r => r.status === 'pending');
-  const low = S.items.filter(i => i.active && i.stock <= i.low_level);
+  const low = S.items.filter(isLow);
+  const make = S.items.filter(i => owed(i)).sort((a, b) => a.stock - b.stock);
   if (role === 'inventory') {
     const s = series(S.requests), now = s.points.at(-1);
     return {
       kpis: [
         { key: 'i-wait', label: 'Waiting for your approval', value: pending.length, glyph: 'clock', tone: 'accent', note: pending.length ? 'Oldest: ' + when(pending.at(-1).created) : 'All clear' },
-        { key: 'i-low', label: 'Items running low', value: low.length, glyph: 'alert', note: low[0] ? low[0].name : 'Every item is above its alert level' },
-        { key: 'i-units', label: 'Units in stock', value: total(S.items.filter(i => i.active), 'stock'), glyph: 'stock', note: plural(S.items.filter(i => i.active).length, 'item') },
+        { key: 'i-make', label: 'Units to produce', value: make.reduce((t, i) => t + owed(i), 0), glyph: 'alert', note: make.length ? plural(make.length, 'product') : 'Nothing to make' },
+        { key: 'i-units', label: 'Units in stock', value: S.items.reduce((t, i) => t + (i.active ? Math.max(0, i.stock) : 0), 0), glyph: 'stock', note: plural(S.items.filter(i => i.active).length, 'product') },
         { key: 'i-today', label: 'Sales approved today', value: now.count, glyph: 'check', note: plural(now.units, 'unit') + ' sent out' },
       ],
       chart: () => paintChart(s.points, { value: 'units', format: v => plural(v, 'unit'), short: v => String(v), unit: 4 }),
       chartTitle: 'Units sent out',
       side: card('Waiting for approval', html`<div class="stack">${pending.slice(0, 5).map(saleLine)}${pending.length ? '' : empty('Nothing waiting.')}</div>`),
       lower: [
-        card('Running low', html`<div class="stack">${low.slice(0, 6).map(i => html`<div class="item-row"><div><b><i class="dot ${i.brand}"></i>${i.name}</b><small>Alert at ${i.low_level} ${i.unit}</small></div><div class="end"><b class="short">${i.stock} ${i.unit}</b></div></div>`)}${low.length ? '' : empty('Every item is above its alert level.')}</div>`),
+        card('To produce', html`<div class="stack">${make.slice(0, 8).map(i => html`<div class="item-row"><div><b><i class="dot ${i.brand}"></i>${i.name}</b><small>${owed(i)} ${i.unit} ordered and not yet made</small></div><div class="end"><button class="btn small" data-act="adjust" data-id="${i.id}">Record production</button></div></div>`)}${make.length ? '' : empty('Approved orders that need making appear here.')}</div>`),
         card('Latest stock changes', html`<div class="stack">${S.log.slice(0, 6).map(l => html`<div class="item-row"><div><b>${l.item}</b><small>${l.who} · ${l.reason}</small></div><div class="end"><b class="${l.delta < 0 ? 'short' : 'up'}">${l.delta > 0 ? '+' : ''}${l.delta}</b></div></div>`)}${S.log.length ? '' : empty('No stock changes yet.')}</div>`),
       ],
     };
@@ -465,8 +470,9 @@ function home() {
         [claimsOpen.length, 'reimbursements to review', 'claims', 'warn'],
         [claimsDue.length, 'approved reimbursements to pay', 'claims', ''],
         [overdue.length, 'payments overdue', 'requests', 'bad'],
+        [make.length, 'products to produce', 'stock', 'warn'],
         [low.length, 'items running low', 'stock', 'bad'],
-      ])}${pending.length + claimsOpen.length + claimsDue.length + overdue.length + low.length ? '' : empty('Nothing needs you right now.')}</div>`)
+      ])}${pending.length + claimsOpen.length + claimsDue.length + overdue.length + make.length + low.length ? '' : empty('Nothing needs you right now.')}</div>`)
         : card('My reimbursements', html`<div class="stack">${S.claims.slice(0, 5).map(c => html`<button class="item-row" data-act="open-claim" data-id="${c.id}"><div><b>${c.category}</b><small>${isoDay(c.spent_on)}</small></div><div class="end"><b>${money(c.amount)}</b>${badge(c.status, STATUS[c.status])}</div></button>`)}${S.claims.length ? '' : empty('No claims yet.')}</div>`,
           html`<button class="link" data-act="claim-new">New claim</button>`),
       admin ? card(`Top sales people, last ${S.period} days`, html`<div class="stack">${ranking.map(([name, sum]) => html`<div class="item-row">${person(name, plural(s.inside.filter(r => r.sales_name === name).length, 'sale'))}<div class="end"><b>${money(sum)}</b></div></div>`)}${ranking.length ? '' : empty('No approved sales in this period.')}</div>`) : '',
@@ -488,7 +494,8 @@ function asked(r) {
 function shortage(r, l) {
   if (r.status !== 'pending' || S.user.role === 'sales') return null;
   const item = S.items.find(i => i.id === l.item_id);
-  return item && item.stock < asked(r)[l.item_id] ? item.stock : null;
+  const short = item ? asked(r)[l.item_id] - Math.max(0, item.stock) : 0;
+  return short > 0 ? short : null;
 }
 function saleButtons(r, full) {
   const role = S.user.role, b = (act, text, cls) => html`<button class="btn small ${cls}" data-act="${act}" data-id="${r.id}">${text}</button>`;
@@ -505,7 +512,7 @@ function saleRow(r) {
     ${cell('Customer', html`<b>${r.customer_name}</b><small>#${r.id} · ${when(r.created)}</small>`, 'lead')}
     ${S.user.role === 'sales' ? '' : cell('Sales person', r.sales_name)}
     ${cell('Items', html`<span><i class="dot ${r.lines[0]?.brand}"></i>${r.lines[0]?.item_name} × ${r.lines[0]?.qty}</span>
-      <small>${r.lines.length > 1 ? `+ ${r.lines.length - 1} more` : ''} ${short ? html`<span class="short">Not enough stock</span>` : ''}</small>`)}
+      <small>${r.lines.length > 1 ? `+ ${r.lines.length - 1} more` : ''} ${short ? html`<span class="make">Needs production</span>` : ''}</small>`)}
     ${cell('Amount', html`<b>${money(r.total)}</b>`, 'num')}
     ${cell('Status', html`${badge(r.status, STATUS[r.status])}${r.pay_status ? badge(r.pay_status, PAY[r.pay_status]) : ''}`)}
     ${cell('', html`<div class="row">${saleButtons(r, false)}</div>`, 'actions')}</tr>`;
@@ -519,9 +526,9 @@ function saleDetail(r) {
       ${r.decided_name ? html`<dt>${STATUS[r.status]} by</dt><dd>${r.decided_name}, ${when(r.decided)}</dd>` : ''}
       ${r.reason ? html`<dt>Reason</dt><dd>${r.reason}</dd>` : ''}</dl>
     <h3>Items</h3><div class="stack">${r.lines.map(l => {
-      const have = shortage(r, l);
+      const toProduce = shortage(r, l);
       return html`<div class="item-row"><div><b><i class="dot ${l.brand}"></i>${l.item_name}</b><small>${l.qty} ${l.unit} at ${money(l.rate)}, GST ${l.gst_bp / 100}%</small>
-        ${have !== null ? html`<small class="short">Only ${have} in stock</small>` : ''}</div><div class="end"><b>${money(l.qty * l.rate)}</b></div></div>`;
+        ${toProduce !== null ? html`<small class="make">${toProduce} ${l.unit} to produce</small>` : ''}</div><div class="end"><b>${money(l.qty * l.rate)}</b></div></div>`;
     })}</div>
     <dl class="sums"><dt>Subtotal</dt><dd>${money(r.subtotal)}</dd><dt>GST</dt><dd>${money(r.tax)}</dd><dt class="big">Total</dt><dd class="big">${money(r.total)}</dd>
       ${r.status === 'approved' ? html`<dt>Paid</dt><dd>${money(r.paid)}</dd><dt>Balance</dt><dd>${money(r.balance)}</dd>` : ''}</dl>
@@ -596,8 +603,8 @@ function paintPicker() {
   const list = S.items.filter(i => i.active && (S.pickBrand === 'All' || i.brand === S.pickBrand));
   $('#picker').innerHTML = html`${chips('pickBrand', ['All', ...BRANDS].map(b => [b, b]), S.pickBrand)}
     <div class="tiles">${list.length ? list.map(i => html`<button type="button" class="tile" data-act="add" data-id="${i.id}">
-      <b><i class="dot ${i.brand}"></i>${i.name}</b><small class="${i.stock <= i.low_level ? 'short' : ''}">${i.stock} ${i.unit} in stock</small></button>`)
-      : empty('No items yet. The inventory manager adds them under Stock.')}</div>`;
+      <b><i class="dot ${i.brand}"></i>${i.name}</b><small class="${isLow(i) ? 'short' : ''}">${i.stock > 0 ? stockText(i) : 'Made to order'}</small></button>`)
+      : empty('No products yet. The inventory manager adds them under Products.')}</div>`;
 }
 function paintLines(added) {
   $('#lines').innerHTML = html`${S.draft.lines.map((l, n) => {
@@ -618,7 +625,7 @@ const SCREENS = {
   home: {
     title: () => 'Dashboard',
     sub: () => `Hello ${S.user.name.split(' ')[0]}, ${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })}`,
-    actions: () => S.user.role === 'inventory' ? html`<button class="btn" data-act="item">Add item</button>`
+    actions: () => S.user.role === 'inventory' ? html`<button class="btn" data-act="item">Add product</button>`
       : html`<button class="btn" data-act="tab" data-tab="sell">New sale</button>`,
     shell: () => html`<div class="kpis" id="kpis"></div><div class="cols" id="upper"></div><div class="trio" id="lower"></div>`,
     paint() {
@@ -687,12 +694,12 @@ const SCREENS = {
   },
 
   stock: {
-    title: () => 'Stock',
-    sub: () => `${plural(S.items.filter(i => i.active).length, 'item')} across three brands`,
-    actions: () => html`<button class="btn" data-act="item">Add item</button>`,
-    shell: () => html`<section class="card flush"><div class="tools"><div id="filters"></div>${searchBox('Search item or code')}</div><div id="list"></div></section>`,
+    title: () => 'Products',
+    sub: () => `${plural(S.items.filter(i => i.active).length, 'product')}, made to order`,
+    actions: () => html`<button class="btn" data-act="item">Add product</button>`,
+    shell: () => html`<section class="card flush"><div class="tools"><div id="filters"></div>${searchBox('Search product or code')}</div><div id="list"></div></section>`,
     paint() {
-      $('#filters').innerHTML = chips('stockView', [['items', 'Items'], ['history', 'History']], S.stockView);
+      $('#filters').innerHTML = chips('stockView', [['items', 'Products'], ['history', 'History']], S.stockView);
       if (S.stockView === 'history') {
         const log = S.log.filter(l => !S.q || `${l.item} ${l.who} ${l.reason}`.toLowerCase().includes(S.q));
         $('#list').innerHTML = table(['Item', 'By', 'When', 'Note', 'Change'], log.map(l => html`<tr>
@@ -701,16 +708,16 @@ const SCREENS = {
         return;
       }
       const items = S.items.filter(i => !S.q || `${i.name} ${i.sku} ${i.brand}`.toLowerCase().includes(S.q));
-      $('#list').innerHTML = table(['Item', 'Brand', 'In stock', 'GST', 'Status', ''], items.map(i => {
-        const low = i.active && i.stock <= i.low_level;
+      $('#list').innerHTML = table(['Product', 'Brand', 'Stock', 'GST', 'Status', ''], items.map(i => {
+        const low = isLow(i);
         return html`<tr class="${fresh('i' + i.id)} ${i.active ? '' : 'off'}" data-item="${i.id}">
-          ${cell('Item', html`<b>${i.name}</b><small>${i.sku}</small>`, 'lead')}
+          ${cell('Product', html`<b>${i.name}</b><small>${i.sku}</small>`, 'lead')}
           ${cell('Brand', html`<span><i class="dot ${i.brand}"></i>${i.brand}</span>`)}
-          ${cell('In stock', html`<span><b class="count">${i.stock}</b> ${i.unit}</span><div class="meter ${low ? 'low' : ''}"><i style="width:${Math.min(100, i.stock / Math.max(1, i.low_level * 4) * 100)}%"></i></div>`)}
+          ${cell('Stock', i.stock ? html`<span><b class="count">${Math.abs(i.stock)}</b> ${i.unit}${i.stock < 0 ? ' to produce' : ''}</span>` : html`<span class="muted">None held</span>`)}
           ${cell('GST', `${i.gst_bp / 100}%`)}
-          ${cell('Status', !i.active ? badge('cancelled', 'Hidden') : low ? badge('overdue', 'Low') : badge('approved', 'In stock'))}
-          ${cell('', html`<div class="row"><button class="btn small" data-act="adjust" data-id="${i.id}">Update stock</button><button class="btn small ghost" data-act="item" data-id="${i.id}">Edit</button></div>`, 'actions')}</tr>`;
-      }), 'No items yet. Add your first item to start selling.');
+          ${cell('Status', !i.active ? badge('cancelled', 'Hidden') : i.stock < 0 ? badge('pending', 'To produce') : low ? badge('overdue', 'Low') : i.stock ? badge('approved', 'In stock') : badge('made', 'Made to order'))}
+          ${cell('', html`<div class="row"><button class="btn small" data-act="adjust" data-id="${i.id}">${i.stock < 0 ? 'Record production' : 'Update stock'}</button><button class="btn small ghost" data-act="item" data-id="${i.id}">Edit</button></div>`, 'actions')}</tr>`;
+      }), 'No products yet. Add your first product to start selling.');
     },
   },
 
@@ -817,8 +824,8 @@ const ACTIONS = {
     const r = byId(S.requests, b.dataset.id);
     openSheet({ title: `Approve ${money(r.total)} for ${r.customer_name}?`, action: 'Approve sale', tone: 'good',
       body: [html`<div class="stack">${r.lines.map(l => html`<div class="item-row"><div><b>${l.item_name}</b><small>${l.qty} ${l.unit} at ${money(l.rate)}</small></div>
-        <div class="end">${shortage(r, l) !== null ? html`<small class="short">Only ${shortage(r, l)} in stock</small>` : ''}</div></div>`)}</div>`,
-        html`<p class="muted">The stock is taken out as soon as you approve.</p>`], onSubmit: () => decide(r.id, 'approved') });
+        <div class="end">${shortage(r, l) !== null ? html`<small class="make">${shortage(r, l)} to produce</small>` : ''}</div></div>`)}</div>`,
+        html`<p class="muted">Anything not in stock goes on your To produce list.</p>`], onSubmit: () => decide(r.id, 'approved') });
   },
   reject(b) {
     const id = Number(b.dataset.id);
@@ -878,28 +885,28 @@ const ACTIONS = {
   },
 
   item(b) {
-    const i = byId(S.items, b.dataset.id) || { brand: 'Valencia', unit: 'case', gst_bp: 1800, low_level: 10, active: 1 };
-    openSheet({ title: i.id ? 'Edit item' : 'Add item', action: i.id ? 'Save item' : 'Add item',
+    const i = byId(S.items, b.dataset.id) || { brand: 'Valencia', unit: 'case', gst_bp: 1800, low_level: 0, active: 1 };
+    openSheet({ title: i.id ? 'Edit product' : 'Add product', action: i.id ? 'Save product' : 'Add product',
       body: html`<div class="grid">${select('Brand', 'brand', BRANDS.map(x => [x, x]), i.brand)}
-        ${field('Item name', 'name', i.name, 'required maxlength="150"')}
-        ${field('Item code (SKU)', 'sku', i.sku, 'required maxlength="60"')}
+        ${field('Product name', 'name', i.name, 'required maxlength="150"')}
+        ${field('Product code (SKU)', 'sku', i.sku, 'required maxlength="60"')}
         ${field('Sold by (case, box, can…)', 'unit', i.unit, 'required maxlength="20"')}
         ${field('GST %', 'gst', i.gst_bp / 100, 'required type="number" min="0" max="100" step="0.01"')}
-        ${field('Warn me when stock is at or below', 'low_level', i.low_level, 'required type="number" min="0" step="1"')}
+        ${field('Low stock warning at (optional)', 'low_level', i.low_level || '', 'type="number" min="0" step="1"')}
         ${i.id ? select('Can be sold', 'active', [['1', 'Yes'], ['0', 'No, hide it']], String(i.active))
-          : field('Stock you have now', 'stock', 0, 'required type="number" min="0" step="1"')}</div>`,
+          : field('Stock you have now (optional)', 'stock', '', 'type="number" min="0" step="1"')}</div>`,
       async onSubmit(f) {
         await api('item_save', { ...f, id: i.id, gst_bp: Math.round(Number(f.gst) * 100), active: f.active !== '0' });
-        closeSheet(); toast(i.id ? 'Item saved' : 'Item added', 'good'); await changed();
+        closeSheet(); toast(i.id ? 'Product saved' : 'Product added', 'good'); await changed();
       } });
   },
   adjust(b) {
     const i = byId(S.items, b.dataset.id);
     openSheet({ title: `Update stock: ${i.name}`, action: 'Update stock',
-      body: [html`<p class="muted">Now ${i.stock} ${i.unit} in stock.</p>`,
-        select('What happened', 'kind', [['in', 'Stock came in (add)'], ['out', 'Stock went out (remove)']], 'in'),
-        field('Quantity', 'qty', '', 'required type="number" min="1" step="1"'),
-        field('Note', 'reason', '', 'required maxlength="200" placeholder="New delivery, damaged, count correction"')],
+      body: [html`<p class="muted">Now: ${stockText(i)}.</p>`,
+        select('What happened', 'kind', [['in', 'Produced or received (add)'], ['out', 'Damaged or removed (subtract)']], 'in'),
+        field('Quantity', 'qty', owed(i) || '', 'required type="number" min="1" step="1"'),
+        field('Note', 'reason', owed(i) ? 'Production' : '', 'required maxlength="200" placeholder="Production, damaged, count correction"')],
       async onSubmit(f) {
         await api('stock', { item_id: i.id, delta: (f.kind === 'out' ? -1 : 1) * Number(f.qty), reason: f.reason });
         closeSheet(); toast('Stock updated', 'good'); await changed();

@@ -48,11 +48,18 @@ refused(422, fn() => requestCreate($db, $sales, $req([])), 'request needs a line
 refused(422, fn() => requestCreate($db, $sales, $req([['item_id'=>$a,'qty'=>0,'rate'=>100]])), 'quantity must be positive');
 refused(422, fn() => requestCreate($db, $sales, $req([['item_id'=>$a,'qty'=>1.5,'rate'=>100]])), 'quantity must be whole');
 
-// two lines of the same item are summed against stock: 6 + 5 > 10
-$over = requestCreate($db, $sales, $req([['item_id'=>$a,'qty'=>6,'rate'=>10000],['item_id'=>$a,'qty'=>5,'rate'=>9000],['item_id'=>$b,'qty'=>1,'rate'=>100]]));
-refused(409, fn() => requestDecide($db, $inv, $over, 'approved'), 'short stock refuses approval');
-check(stockOf($db,$a) === 10 && stockOf($db,$b) === 3, 'nothing deducted when one item is short');
-check($db->query("SELECT status FROM requests WHERE id=$over")->fetchColumn() === 'pending', 'short request stays pending');
+// made to order: an order bigger than the stock is still approved, and the rest is owed by production
+$over = requestCreate($db, $sales, $req([['item_id'=>$a,'qty'=>1,'rate'=>100]]));
+$m = itemSave($db, $inv, ['brand'=>'Valencia','name'=>'Made to order','sku'=>'M1','unit'=>'case','gst_bp'=>0,'stock'=>'','low_level'=>'']);
+check(stockOf($db,$m) === 0, 'a product can be added without any stock figures');
+$big = requestCreate($db, $sales2, $req([['item_id'=>$m,'qty'=>6,'rate'=>100],['item_id'=>$m,'qty'=>5,'rate'=>100]]));
+requestDecide($db, $inv, $big, 'approved');
+check(stockOf($db,$m) === -11, 'approved without stock: 11 to produce');
+stockAdjust($db, $inv, $m, 4, 'produced');
+check(stockOf($db,$m) === -7, 'recording part of the production lowers what is owed');
+refused(422, fn() => stockAdjust($db, $inv, $m, -1, 'damaged'), 'cannot remove stock that does not exist');
+stockAdjust($db, $inv, $m, 7, 'produced');
+check(stockOf($db,$m) === 0, 'production clears the backlog');
 
 $r1 = requestCreate($db, $sales, $req([['item_id'=>$a,'qty'=>4,'rate'=>10000],['item_id'=>$b,'qty'=>3,'rate'=>333]], ['due_date'=>'2000-01-01']));
 refused(403, fn() => requestDecide($db, $sales, $r1, 'approved'), 'sales cannot approve');
@@ -65,7 +72,7 @@ check(stockOf($db,$a) === 6, 'second approval deducts nothing');
 $r2 = requestCreate($db, $sales2, $req([['item_id'=>$a,'qty'=>1,'rate'=>10000]]));
 requestDecide($db, $admin, $r2, 'approved');
 $no = fn(int $id) => (int)$db->query("SELECT invoice_no FROM requests WHERE id=$id")->fetchColumn();
-check($no($r1) === 1 && $no($r2) === 2, 'invoice numbers are consecutive from 1');
+check($no($r1) === 2 && $no($r2) === 3, 'invoice numbers are consecutive');
 
 $r3 = requestCreate($db, $sales, $req([['item_id'=>$a,'qty'=>1,'rate'=>1]]));
 refused(422, fn() => requestDecide($db, $inv, $r3, 'rejected', '  '), 'rejection needs a reason');
@@ -76,7 +83,7 @@ requestDecide($db, $sales, $over, 'cancelled');
 
 $mine = requestsList($db, $sales);
 check(count($mine) === 3 && !array_filter($mine, fn($r) => $r['sales_name'] !== 'Sam'), 'sales sees only own requests');
-check(count(requestsList($db, $inv)) === 4, 'inventory sees all');
+check(count(requestsList($db, $inv)) === 5, 'inventory sees all');
 
 // 4 x 100.00 + 18% = 472.00 ; 3 x 3.33 + 5% = 9.99 + 0.50 (49.95 rounds up) = 10.49
 $one = fn(array $u, int $id) => array_values(array_filter(requestsList($db, $u), fn($r) => $r['id'] === $id))[0];

@@ -67,3 +67,11 @@ approved sale, password reset by email.
   the sender). Only the admin approves, rejects and marks paid.
 - Bills are stored in the database and shown only to their sender and the admin.
   The inventory manager sees no claims.
+
+## Change (2026-12-25): made to order
+Production happens after a sales request, so stock is optional and never blocks a
+request or an approval. This replaces the "never goes below zero" rule above.
+- A product needs no stock figure or low-stock level.
+- Approval subtracts the quantity; below zero means "to produce".
+- The inventory manager records production to clear it. Removing stock that does
+  not exist is still refused.

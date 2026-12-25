@@ -57,7 +57,7 @@ const errors = [];
   await signIn(inv, 'ian');
   await tab(inv, 'stock');
   for (const [brand, name, sku, gst, stock] of [['Valencia', 'Valencia Water 1L', 'VW1', '18', '40'], ['Bounce', 'Bounce Energy 250ml', 'BE250', '28', '12'], ['Crunzzo', 'Crunzzo Puffs 60g', 'CP60', '12', '8']]) {
-    await inv.click('[data-act=item]:has-text("Add item")');
+    await inv.click('[data-act=item]:has-text("Add product")');
     await inv.selectOption('#sheet [name=brand]', brand);
     await inv.fill('#sheet [name=name]', name);
     await inv.fill('#sheet [name=sku]', sku);
@@ -131,13 +131,9 @@ const errors = [];
   await sales.click('.sendbar .btn');
   await sales.waitForSelector('tr .badge.pending');
   await tab(inv, 'requests');
-  await inv.waitForSelector('tr .short >> text=Not enough stock', { timeout: 9000 });
-  await inv.click('[data-act=approve]');
-  await submit(inv);
-  await inv.waitForSelector('#sheet .error >> text=Not enough');
-  await inv.click('#sheet [data-act=close]');
+  await inv.waitForSelector('tr .make >> text=Needs production', { timeout: 9000 });
   await inv.click('[data-act=reject]');
-  await inv.fill('#sheet [name=reason]', 'Not enough stock this week');
+  await inv.fill('#sheet [name=reason]', 'Rate too low');
   await submit(inv);
   await sales.waitForSelector('.toast.bad >> text=rejected', { timeout: 9000 });
 
@@ -193,6 +189,39 @@ const errors = [];
   await shot(admin, '10-requests-desktop');
   await tab(admin, 'team');
   await shot(admin, '11-team-desktop');
+
+  // made to order: more than the stock is approved, listed for production, then produced
+  await tab(sales, 'sell');
+  await sales.fill('#sale [name=customer_name]', 'Big Order Mart');
+  await sales.fill('#sale [name=phone]', '9000000001');
+  await sales.fill('#sale [name=address]', 'T Nagar');
+  await sales.click('.tile:has-text("Crunzzo Puffs")');
+  await sales.fill('.line [data-line=qty]', '50');
+  await sales.fill('.line [data-line=rate]', '15');
+  await sales.click('.sendbar .btn');
+  await sales.waitForSelector('tr .badge.pending');
+  await tab(inv, 'requests');
+  await inv.click('[data-act=filter][data-v=pending]');
+  await inv.waitForSelector('tr:has-text("Big Order Mart")', { timeout: 9000 });
+  await inv.click('tr [data-act=approve]');
+  await inv.waitForSelector('#sheet .make >> text=42 to produce');
+  await submit(inv);
+  await inv.waitForSelector('#list tbody tr', { state: 'detached', timeout: 9000 });
+  await tab(inv, 'home');
+  await inv.waitForSelector('#lower >> text=42 case ordered and not yet made');
+  await shot(inv, '19-to-produce-phone');
+  await inv.click('#lower [data-act=adjust]');
+  assert.equal(await inv.inputValue('#sheet [name=qty]'), '42');
+  await submit(inv);
+  await inv.waitForSelector('#lower >> text=Approved orders that need making appear here', { timeout: 9000 });
+  await tab(inv, 'stock');
+  await inv.waitForSelector('tr:has-text("Crunzzo Puffs") >> text=Made to order');
+  await inv.click('[data-act=item]:has-text("Add product")');
+  await inv.fill('#sheet [name=name]', 'No Stock Figures');
+  await inv.fill('#sheet [name=sku]', 'NSF1');
+  await submit(inv);
+  await inv.waitForSelector('tr:has-text("No Stock Figures") >> text=Made to order');
+  await shot(inv, '20-products-phone');
 
   // no sideways scrolling on a small phone
   for (const page of [sales, inv, admin]) {

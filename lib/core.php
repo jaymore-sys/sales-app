@@ -135,10 +135,10 @@ function itemSave(PDO $db, array $u, array $in): int {
         text($in, 'sku', 'Item code', 60),
         text($in, 'unit', 'Unit', 20),
         whole($in['gst_bp'] ?? null, 'GST %', 0, 10000),
-        whole($in['low_level'] ?? null, 'Low stock alert level', 0),
+        whole(($in['low_level'] ?? '') ?: 0, 'Low stock alert level', 0),
         ($in['active'] ?? true) ? 1 : 0,
     ];
-    $opening = $id ? 0 : whole($in['stock'] ?? 0, 'Opening stock', 0);
+    $opening = $id ? 0 : whole(($in['stock'] ?? '') ?: 0, 'Opening stock', 0);
     return tx($db, function () use ($db, $u, $id, $row, $opening) {
         try {
             if ($id) {
@@ -162,7 +162,7 @@ function stockAdjust(PDO $db, array $u, int $itemId, mixed $delta, string $reaso
     if ($delta === 0) throw new AppError('Enter a quantity.');
     $reason = text(['r' => $reason], 'r', 'Reason', 200);
     tx($db, function () use ($db, $u, $itemId, $delta, $reason) {
-        $done = run($db, 'UPDATE items SET stock=stock+? WHERE id=? AND stock+?>=0', [$delta, $itemId, $delta])->rowCount();
+        $done = run($db, 'UPDATE items SET stock=stock+? WHERE id=? AND (?>0 OR stock+?>=0)', [$delta, $itemId, $delta, $delta])->rowCount();
         if (!$done) throw new AppError('Stock cannot go below zero.');
         logStock($db, $itemId, $u, $delta, $reason);
     });
@@ -220,15 +220,12 @@ function requestDecide(PDO $db, array $u, int $id, string $status, string $reaso
 
         $invoice = null;
         if ($status === 'approved') {
-            // Summed per item and locked in id order, so two approvals cannot deadlock or oversell.
-            $need = run($db, 'SELECT item_id, MAX(item_name) AS name, CAST(SUM(qty) AS SIGNED) AS qty FROM request_lines
+            // Made to order: approval never waits for stock. A figure below zero is what production owes.
+            // Summed per item and updated in id order, so two approvals cannot deadlock.
+            $need = run($db, 'SELECT item_id, CAST(SUM(qty) AS SIGNED) AS qty FROM request_lines
                 WHERE request_id=? GROUP BY item_id ORDER BY item_id', [$id])->fetchAll();
             foreach ($need as $n) {
-                $done = run($db, 'UPDATE items SET stock=stock-? WHERE id=? AND stock>=?', [$n['qty'], $n['item_id'], $n['qty']])->rowCount();
-                if (!$done) {
-                    $have = run($db, 'SELECT stock FROM items WHERE id=?', [$n['item_id']])->fetchColumn();
-                    throw new AppError("Not enough {$n['name']}: needs {$n['qty']}, in stock $have.", 409);
-                }
+                run($db, 'UPDATE items SET stock=stock-? WHERE id=?', [$n['qty'], $n['item_id']]);
                 logStock($db, $n['item_id'], $u, -$n['qty'], "Sale request #$id");
             }
             $db->exec("UPDATE settings SET v=LAST_INSERT_ID(CAST(v AS UNSIGNED)+1) WHERE k='invoice_no'");

@@ -2,7 +2,8 @@
 
 Three roles: admin, sales person, inventory manager. A sale counts, and stock
 leaves, only after it is approved. Brands: Valencia, Bounce, Crunzzo. Sales people
-also claim reimbursements with bills, which the admin approves and marks paid.
+also claim reimbursements with bills, which the admin approves and marks paid. Products are made
+to order: stock is optional, and orders beyond it show as "to produce".
 
 ## Server setup (once)
 1. Create a MySQL database.

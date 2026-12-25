@@ -86,21 +86,18 @@ check($j['setup_needed'] === false && $j['user']['role'] === 'admin', 'upgrade k
 [$c, $j] = call('claims', null, $admin);
 check($c === 200 && $j['claims'] === [], 'upgrade creates the claim tables');
 
-// two approvals for the last stock at the same moment: exactly one wins
-$ids = [];
-foreach ([1, 2] as $i) {
-    [, $j] = call('request_create', ['customer_name'=>"C$i",'phone'=>'9876543210','address'=>'A','lines'=>[['item_id'=>$item,'qty'=>5,'rate'=>100]]], $sales);
-    $ids[] = $j['id'];
-}
+// the same request approved twice at the same moment: stock moves once
+[, $j] = call('request_create', ['customer_name'=>'C','phone'=>'9876543210','address'=>'A','lines'=>[['item_id'=>$item,'qty'=>8,'rate'=>100]]], $sales);
+$ids = [$j['id'], $j['id']];
 $multi = curl_multi_init();
 $hs = array_map(fn($id) => handle('request_decide', ['id'=>$id,'status'=>'approved'], $admin), $ids);
 foreach ($hs as $h) curl_multi_add_handle($multi, $h);
 do { curl_multi_exec($multi, $running); curl_multi_select($multi); } while ($running);
 $codes = array_map(fn($h) => curl_getinfo($h, CURLINFO_HTTP_CODE), $hs);
 sort($codes);
-check($codes === [200, 409], 'racing approvals: one succeeds, one is refused (' . implode(',', $codes) . ')');
+check($codes === [200, 409], 'double approval: one succeeds, one is refused (' . implode(',', $codes) . ')');
 [, $j] = call('items', null, $admin);
-check($j['items'][0]['stock'] === 0, 'stock ends at zero, not below');
+check($j['items'][0]['stock'] === -3, '5 in stock, 8 ordered: 3 to produce');
 
 call('user_save', ['id'=>$samId,'name'=>'Sam','username'=>'sam','role'=>'sales','active'=>false], $admin);
 [$c] = call('requests', null, $sales);

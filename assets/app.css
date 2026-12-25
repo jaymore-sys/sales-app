@@ -21,6 +21,7 @@ small { display: block; color: var(--soft); font-size: 12px; line-height: 1.4; }
 .muted { color: var(--soft); }
 .short { color: var(--bad); font-weight: 600; }
 .up { color: var(--good); }
+.make { color: var(--warn); font-weight: 600; }
 .boot, .empty { color: var(--soft); text-align: center; padding: 28px 16px; }
 .ico { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
