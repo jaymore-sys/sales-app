@@ -5,6 +5,7 @@ require __DIR__ . '/lib/core.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
+ini_set('display_errors', '0');
 
 function reply(array $data, int $code = 200): never {
     http_response_code($code);
