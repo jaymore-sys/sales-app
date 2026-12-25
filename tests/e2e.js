@@ -23,7 +23,7 @@ const errors = [];
     await page.fill('[name=username]', username);
     await page.fill('[name=password]', 'password1');
     await page.click('.panel button');
-    await page.waitForSelector('#view h1');
+    await page.waitForSelector('#view[data-screen=home]');
   };
   const submit = page => page.click('#sheet button:not([type])');
   const tab = async (page, name) => { await page.click(`nav [data-tab=${name}]`); await page.waitForSelector(`#view[data-screen=${name}]`); };
@@ -64,7 +64,7 @@ const errors = [];
     await inv.fill('#sheet [name=gst]', gst);
     await inv.fill('#sheet [name=stock]', stock);
     await submit(inv);
-    await inv.waitForSelector(`#stock >> text=${name}`);
+    await inv.waitForSelector(`#list >> text=${name}`);
   }
   await shot(inv, '3-stock-phone');
   await tab(inv, 'requests');
@@ -89,30 +89,32 @@ const errors = [];
   assert.match(await sales.textContent('#draft-total'), /3,725\.90/);
   await shot(sales, '4-new-sale-phone');
   await sales.click('.sendbar .btn');
-  await sales.waitForSelector('.slip.is-pending');
+  await sales.waitForSelector('tr .badge.pending');
   await shot(sales, '5-sent-phone');
 
   // inventory sees it without reloading and approves
-  await inv.waitForSelector('.slip.is-pending', { timeout: 9000 });
+  await inv.waitForSelector('tr .badge.pending', { timeout: 9000 });
   assert.equal(await inv.evaluate(() => window.pwned), undefined, 'customer name must render as text');
   await shot(inv, '6-queue-phone');
   await inv.click('[data-act=approve]');
   await submit(inv);
-  await inv.waitForSelector('.slip.stamping .stamp:has-text("Approved")');
-  await inv.waitForSelector('.slip', { state: 'detached', timeout: 9000 });
+  await inv.waitForSelector('tr .badge.stamped:has-text("Approved")');
+  await inv.waitForSelector('#list tbody tr', { state: 'detached', timeout: 9000 });
   await tab(inv, 'stock');
-  assert.equal(await inv.textContent('.item:has-text("Valencia Water") .count b'), '30');
-  assert.equal(await inv.textContent('.item:has-text("Bounce Energy") .count b'), '10');
+  assert.equal(await inv.textContent('tr:has-text("Valencia Water") .count'), '30');
+  assert.equal(await inv.textContent('tr:has-text("Bounce Energy") .count'), '10');
 
   // sales person is told, records a payment, opens the invoice
   await sales.waitForSelector('.toast >> text=approved', { timeout: 9000 });
   await sales.click('[data-act=filter][data-v=approved]');
   await shot(sales, '7-approved-phone');
-  await sales.click('[data-act=pay]');
+  await sales.click('tr [data-act=pay]');
   await sales.fill('#sheet [name=amount]', '1000');
   await submit(sales);
-  await sales.waitForSelector('.pay >> text=2,725.90');
-  await sales.click('[data-act=invoice]');
+  await sales.click('tr [data-act=open-sale].btn');
+  await sales.waitForSelector('#drawer .sums >> text=2,725.90');
+  await shot(sales, '7b-detail-phone');
+  await sales.click('#drawer [data-act=invoice]');
   await sales.waitForSelector('#invoice >> text=INV-00001');
   await shot(sales, '8-invoice-phone');
   await sales.click('[data-act=close-invoice]');
@@ -127,9 +129,9 @@ const errors = [];
   await sales.fill('.line [data-line=qty]', '50');
   await sales.fill('.line [data-line=rate]', '15');
   await sales.click('.sendbar .btn');
-  await sales.waitForSelector('.slip.is-pending');
+  await sales.waitForSelector('tr .badge.pending');
   await tab(inv, 'requests');
-  await inv.waitForSelector('.slip .short >> text=Only 8 in stock', { timeout: 9000 });
+  await inv.waitForSelector('tr .short >> text=Not enough stock', { timeout: 9000 });
   await inv.click('[data-act=approve]');
   await submit(inv);
   await inv.waitForSelector('#sheet .error >> text=Not enough');
@@ -139,10 +141,53 @@ const errors = [];
   await submit(inv);
   await sales.waitForSelector('.toast.bad >> text=rejected', { timeout: 9000 });
 
-  // admin sees the totals
+  // sales person claims money back with a bill
+  await tab(sales, 'claims');
+  await sales.click('[data-act=claim-new]');
+  await sales.fill('#sheet [name=amount]', '450.50');
+  await sales.fill('#sheet [name=note]', 'Petrol for Anna Nagar round');
+  await sales.click('#sheet button:not([type])');
+  await sales.waitForSelector('#sheet .error >> text=Add at least one bill');
+  await sales.setInputFiles('#bills', { name: 'petrol.png', mimeType: 'image/png', buffer: await sales.screenshot() });
+  await sales.waitForSelector('#picked img');
+  assert.equal(await sales.isHidden('#sheet .error'), true, 'old warning clears once a bill is added');
+  await sales.setInputFiles('#bills', { name: 'toll.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF\n') });
+  await sales.waitForSelector('#picked figure:nth-child(2)');
+  await shot(sales, '12-claim-form-phone');
+  await sales.click('#sheet button:not([type])');
+  await sales.waitForSelector('tr .badge.pending');
+  await shot(sales, '13-claims-phone');
+
+  // admin reads the bills, approves and pays
+  await admin.waitForSelector('.toast >> text=New reimbursement from Sam Kumar', { timeout: 9000 });
+  await tab(admin, 'claims');
+  await admin.click('tr [data-act=open-claim].btn');
+  await admin.waitForSelector('#drawer .bills img');
+  await admin.waitForFunction(() => document.querySelector('#drawer .bills img').naturalWidth > 0);
+  await shot(admin, '14-claim-detail-desktop');
+  await admin.click('#drawer [data-act=claim-approve]');
+  await submit(admin);
+  await admin.click('tr [data-act=claim-paid]');
+  await submit(admin);
+  await admin.waitForSelector('tr .badge.paid', { timeout: 9000 });
+  await sales.waitForSelector('tr .badge.paid', { timeout: 9000 });
+  await shot(admin, '15-claims-desktop');
+
+  // dashboards
   await tab(admin, 'home');
-  await admin.waitForSelector('.figure >> text=3,725.90');
+  await admin.waitForSelector('.kpi >> text=3,725.90');
+  await admin.waitForSelector('#chart .trace');
+  await admin.hover('#chart svg', { position: { x: (await admin.locator('#chart svg').boundingBox()).width - 14, y: 100 } });
+  await admin.waitForSelector('#chart .tip >> text=3,725.90');
   await shot(admin, '9-overview-desktop');
+  await admin.click('[data-act=period][data-v="7"]');
+  await admin.waitForSelector('#chart .trace');
+  for (const [page, name] of [[sales, '16-sales-home-phone'], [inv, '17-inventory-home-phone']]) {
+    await tab(page, 'home');
+    await shot(page, name);
+  }
+  await tab(admin, 'stock');
+  await shot(admin, '18-stock-desktop');
   await tab(admin, 'requests');
   await admin.click('[data-act=filter][data-v=all]');
   await shot(admin, '10-requests-desktop');

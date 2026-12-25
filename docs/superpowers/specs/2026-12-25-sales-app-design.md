@@ -55,5 +55,15 @@ One login page; each user lands on their own role's screen.
 - Works on phone and computer. Animated, and respects "reduce motion".
 
 ## Not included
-Sales charts, Excel export, customer price history, editing or cancelling an
+Excel export, customer price history, editing or cancelling an
 approved sale, password reset by email.
+
+## Change (2026-12-25): dashboard look and reimbursements
+- Every role lands on a dashboard: figures, a by-day chart, what needs attention.
+  Lists are tables (cards on phones) with a detail panel.
+- Reimbursement: the sales person sends category, amount, date, details and 1 to 5
+  bills (JPG, PNG or PDF, 3 MB each; photos are shrunk in the browser first).
+- States: pending -> approved -> paid, or rejected (with reason) / cancelled (by
+  the sender). Only the admin approves, rejects and marks paid.
+- Bills are stored in the database and shown only to their sender and the admin.
+  The inventory manager sees no claims.

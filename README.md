@@ -1,7 +1,8 @@
 # Valencia sales app
 
 Three roles: admin, sales person, inventory manager. A sale counts, and stock
-leaves, only after it is approved. Brands: Valencia, Bounce, Crunzzo.
+leaves, only after it is approved. Brands: Valencia, Bounce, Crunzzo. Sales people
+also claim reimbursements with bills, which the admin approves and marks paid.
 
 ## Server setup (once)
 1. Create a MySQL database.
