@@ -1,0 +1,17 @@
+Options -Indexes
+DirectoryIndex index.html
+
+# This folder is the whole repository: serve only the app.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule (^|/)\. - [F]
+  RewriteRule ^(lib|tests|docs)(/|$) - [F]
+  RewriteRule \.(md|sql)$ - [F]
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header set X-Content-Type-Options "nosniff"
+  Header set X-Frame-Options "DENY"
+  Header set Referrer-Policy "same-origin"
+  Header set Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+</IfModule>
