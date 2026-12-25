@@ -24,8 +24,8 @@ function publicUser(array $u): array {
 
 try {
     $action = (string)($_GET['a'] ?? '');
-    $reads = ['me', 'users', 'items', 'requests', 'stats', 'stock_log', 'settings'];
-    $writes = ['setup', 'login', 'logout', 'user_save', 'item_save', 'stock', 'request_create', 'request_decide', 'payment_add', 'settings_save'];
+    $reads = ['me', 'users', 'items', 'requests', 'claims', 'claim_file', 'stock_log', 'settings'];
+    $writes = ['setup', 'login', 'logout', 'user_save', 'item_save', 'stock', 'request_create', 'request_decide', 'payment_add', 'settings_save', 'claim_create', 'claim_decide'];
     if (!in_array($action, [...$reads, ...$writes], true)) reply(['error' => 'Unknown action.'], 404);
 
     $in = [];
@@ -33,8 +33,10 @@ try {
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') reply(['error' => 'Use POST.'], 405);
         // A JSON content type cannot be sent cross-site without a preflight we never answer.
         if (!str_starts_with($_SERVER['CONTENT_TYPE'] ?? '', 'application/json')) reply(['error' => 'Send JSON.'], 415);
-        $in = json_decode((string)file_get_contents('php://input', false, null, 0, 200000), true);
-        if (!is_array($in)) reply(['error' => 'Send JSON.'], 400);
+        // Only a claim carries files; five 3 MB bills are about 21 MB as base64.
+        $limit = $action === 'claim_create' ? 22_000_000 : 200_000;
+        $in = json_decode((string)file_get_contents('php://input', false, null, 0, $limit), true);
+        if (!is_array($in)) reply(['error' => 'That upload is too big or was cut off.'], 400);
     }
 
     // The config sits one level above the web root so it can never be downloaded.
@@ -51,8 +53,10 @@ try {
     session_start();
 
     if ($action === 'me' || $action === 'setup') {
-        try { $count = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn(); }
-        catch (PDOException) { install($db); $count = 0; }
+        // Creates missing tables, both on a fresh site and after an update adds one.
+        try { $db->query('SELECT 1 FROM claim_files LIMIT 1'); }
+        catch (PDOException) { install($db); }
+        $count = (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn();
     }
 
     $user = null;
@@ -89,11 +93,21 @@ try {
     }
     session_write_close(); // do not make one person's requests queue behind each other
 
+    if ($action === 'claim_file') {
+        $f = claimFile($db, $user, (int)($_GET['id'] ?? 0));
+        header('Content-Type: ' . $f['mime']);
+        header('X-Content-Type-Options: nosniff');
+        header("Content-Disposition: inline; filename*=UTF-8''" . rawurlencode($f['name']));
+        header('Cache-Control: private, no-store');
+        echo $f['data'];
+        exit;
+    }
+
     reply(match ($action) {
         'users' => ['users' => usersList($db, $user)],
         'items' => ['items' => itemsList($db, $user)],
         'requests' => ['requests' => requestsList($db, $user)],
-        'stats' => ['stats' => stats($db, $user)],
+        'claims' => ['claims' => claimsList($db, $user)],
         'stock_log' => ['log' => stockLog($db, $user)],
         'settings' => ['settings' => settingsGet($db)],
         'item_save' => ['id' => itemSave($db, $user, $in)],
@@ -102,6 +116,8 @@ try {
         'request_decide' => requestDecide($db, $user, (int)($in['id'] ?? 0), (string)($in['status'] ?? ''), (string)($in['reason'] ?? '')) ?? ['ok' => true],
         'payment_add' => paymentAdd($db, $user, (int)($in['id'] ?? 0), $in['amount'] ?? null, (string)($in['method'] ?? '')) ?? ['ok' => true],
         'settings_save' => settingsSave($db, $user, $in) ?? ['ok' => true],
+        'claim_create' => ['id' => claimCreate($db, $user, $in)],
+        'claim_decide' => claimDecide($db, $user, (int)($in['id'] ?? 0), (string)($in['status'] ?? ''), (string)($in['reason'] ?? '')) ?? ['ok' => true],
     });
 } catch (AppError $e) {
     reply(['error' => $e->getMessage()], $e->getCode());

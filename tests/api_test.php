@@ -7,7 +7,7 @@ $cfg = ['dsn' => getenv('TEST_DSN') ?: 'mysql:host=127.0.0.1;port=3307;dbname=sa
         'user' => getenv('TEST_USER') ?: 't', 'pass' => getenv('TEST_PASS') ?: 't', 'setup_key' => 'test-setup-key'];
 $db = connect($cfg);
 $db->exec('SET FOREIGN_KEY_CHECKS=0');
-foreach (['login_fails','settings','stock_log','payments','request_lines','requests','items','users'] as $t) $db->exec("DROP TABLE IF EXISTS `$t`");
+foreach (['claim_files','claims','login_fails','settings','stock_log','payments','request_lines','requests','items','users'] as $t) $db->exec("DROP TABLE IF EXISTS `$t`");
 $file = tempnam(sys_get_temp_dir(), 'cfg');
 file_put_contents($file, '<?php return ' . var_export($cfg, true) . ';');
 $server = proc_open(['php', '-S', '127.0.0.1:8099', '-t', dirname(__DIR__)], [1 => ['file','/dev/null','w'], 2 => ['file','/dev/null','w']], $pipes,
@@ -65,6 +65,26 @@ $item = $j['id'];
 check($c === 200, 'employee can sign in');
 [$c] = call('users', null, $sales);
 check($c === 403, 'employee cannot list the team');
+
+// bills travel as base64 and come back only to people allowed to see them
+$png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpUVwAAAABJRU5ErkJggg==';
+$big = base64_encode('%PDF-' . str_repeat('a', 2 * 1024 * 1024));
+[$c, $j] = call('claim_create', ['category'=>'Food','amount'=>5000,'spent_on'=>date('Y-m-d'),'note'=>'Lunch',
+    'files'=>[['name'=>'bill.png','data'=>$png], ['name'=>'big.pdf','data'=>$big]]], $sales);
+check($c === 200, 'claim with a 2 MB bill is accepted');
+[, $j] = call('claims', null, $sales);
+$h = handle('claim_file&id=' . $j['claims'][0]['files'][0]['id'], null, $sales);
+[$c, , $head] = read($h, (string)curl_exec($h), $sales);
+check($c === 200 && stripos($head, 'Content-Type: image/png') !== false && stripos($head, 'nosniff') !== false, 'bill downloads with its real type');
+[$c] = call('claim_file&id=' . $j['claims'][0]['files'][0]['id'], null, $anon);
+check($c === 401, 'bill is not public');
+
+// a live database from the previous version gets the new tables, and keeps its people
+$db->exec('DROP TABLE claim_files'); $db->exec('DROP TABLE claims');
+[, $j] = call('me', null, $admin);
+check($j['setup_needed'] === false && $j['user']['role'] === 'admin', 'upgrade keeps the accounts');
+[$c, $j] = call('claims', null, $admin);
+check($c === 200 && $j['claims'] === [], 'upgrade creates the claim tables');
 
 // two approvals for the last stock at the same moment: exactly one wins
 $ids = [];

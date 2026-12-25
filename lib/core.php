@@ -6,6 +6,8 @@ date_default_timezone_set('Asia/Kolkata');
 const BRANDS = ['Valencia', 'Bounce', 'Crunzzo'];
 const ROLES = ['admin', 'sales', 'inventory'];
 const METHODS = ['cash', 'upi', 'bank', 'cheque'];
+const CLAIM_TYPES = ['Travel', 'Fuel', 'Food', 'Stay', 'Phone', 'Other'];
+const BILL_LIMIT = 3 * 1024 * 1024;
 
 class AppError extends RuntimeException {
     public function __construct(string $message, int $http = 422) { parent::__construct($message, $http); }
@@ -290,29 +292,72 @@ function requestsList(PDO $db, array $u): array {
     return $rows;
 }
 
-function stats(PDO $db, array $u): array {
-    $all = requestsList($db, $u);
-    $approved = array_values(array_filter($all, fn($r) => $r['status'] === 'approved'));
-    $low = $db->query('SELECT id,brand,name,unit,stock,low_level FROM items WHERE active=1 AND stock<=low_level ORDER BY stock')->fetchAll();
-    $out = [
-        'pending' => count(array_filter($all, fn($r) => $r['status'] === 'pending')),
-        'approved_count' => count($approved),
-        'low_stock' => $u['role'] === 'sales' ? [] : $low,
-    ];
-    if ($u['role'] === 'inventory') return $out;
-    $brands = array_fill_keys(BRANDS, 0);
-    $people = [];
-    foreach ($approved as $r) {
-        foreach ($r['lines'] as $l) $brands[$l['brand']] += array_sum(lineMoney($l));
-        $people[$r['sales_name']] = ($people[$r['sales_name']] ?? 0) + $r['total'];
+// ---- reimbursements ----
+function claimCreate(PDO $db, array $u, array $in): int {
+    need($u, 'sales');
+    $category = $in['category'] ?? '';
+    if (!in_array($category, CLAIM_TYPES, true)) throw new AppError('Choose what the money was spent on.');
+    $amount = whole($in['amount'] ?? null, 'Amount', 1, 1000000000);
+    $spent = text($in, 'spent_on', 'Date of expense', 10);
+    if ((DateTime::createFromFormat('!Y-m-d', $spent) ?: new DateTime('@0'))->format('Y-m-d') !== $spent || $spent > date('Y-m-d')) {
+        throw new AppError('Date of expense is not valid.');
     }
-    arsort($people);
-    return $out + [
-        'sales_total' => array_sum(array_column($approved, 'total')),
-        'outstanding' => array_sum(array_column($approved, 'balance')),
-        'by_brand' => $brands,
-        'by_person' => $people,
-    ];
+    $note = text($in, 'note', 'Details', 500);
+    $files = $in['files'] ?? [];
+    if (!is_array($files) || !$files || count($files) > 5) throw new AppError('Attach 1 to 5 bills.');
+
+    $bills = [];
+    foreach ($files as $f) {
+        $data = base64_decode((string)($f['data'] ?? ''), true);
+        if ($data === false || $data === '' || strlen($data) > BILL_LIMIT) throw new AppError('Each bill must be a file of 3 MB or less.');
+        // Trust the bytes, never the file name or what the browser claims.
+        $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($data);
+        if (!in_array($mime, ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], true)) throw new AppError('Bills must be photos (JPG, PNG) or PDF files.');
+        $bills[] = [mb_substr(trim((string)($f['name'] ?? '')) ?: 'bill', 0, 150), $mime, $data];
+    }
+    return tx($db, function () use ($db, $u, $category, $amount, $spent, $note, $bills) {
+        run($db, 'INSERT INTO claims (user_id,category,amount,spent_on,note) VALUES (?,?,?,?,?)', [$u['id'], $category, $amount, $spent, $note]);
+        $id = (int)$db->lastInsertId();
+        foreach ($bills as $bill) run($db, 'INSERT INTO claim_files (claim_id,name,mime,data) VALUES (?,?,?,?)', [$id, ...$bill]);
+        return $id;
+    });
+}
+
+// pending -> approved -> paid, or pending -> rejected / cancelled
+function claimDecide(PDO $db, array $u, int $id, string $status, string $reason = ''): void {
+    $from = ['approved' => 'pending', 'rejected' => 'pending', 'cancelled' => 'pending', 'paid' => 'approved'][$status] ?? null;
+    if (!$from) throw new AppError('Unknown action.');
+    need($u, $status === 'cancelled' ? 'sales' : 'admin');
+    $reason = text(['r' => $reason], 'r', 'Reason', 300, $status === 'rejected');
+    tx($db, function () use ($db, $u, $id, $status, $reason, $from) {
+        $claim = run($db, 'SELECT * FROM claims WHERE id=? FOR UPDATE', [$id])->fetch();
+        if (!$claim) throw new AppError('Claim not found.', 404);
+        if ($status === 'cancelled' && $claim['user_id'] !== $u['id']) throw new AppError('This is not your claim.', 403);
+        if ($claim['status'] !== $from) throw new AppError($status === 'paid' && $claim['status'] === 'pending'
+            ? 'Approve this claim first.' : "This claim is already {$claim['status']}.", 409);
+        run($db, 'UPDATE claims SET status=?, reason=?, decided_by=?, decided_at=NOW() WHERE id=?', [$status, $reason, $u['id'], $id]);
+    });
+}
+
+function claimsList(PDO $db, array $u): array {
+    need($u, 'admin', 'sales');
+    $mine = $u['role'] === 'sales';
+    $rows = run($db, 'SELECT c.id,c.user_id,c.category,c.amount,c.spent_on,c.note,c.status,c.reason,
+            UNIX_TIMESTAMP(c.created_at) AS created, UNIX_TIMESTAMP(c.decided_at) AS decided, p.name AS who
+        FROM claims c JOIN users p ON p.id=c.user_id ' . ($mine ? 'WHERE c.user_id=? ' : '') . 'ORDER BY c.id DESC', $mine ? [$u['id']] : [])->fetchAll();
+    $files = [];
+    $scope = $mine ? ' JOIN claims c ON c.id=f.claim_id AND c.user_id=' . (int)$u['id'] : '';
+    foreach ($db->query("SELECT f.id,f.claim_id,f.name,f.mime FROM claim_files f$scope ORDER BY f.id") as $f) $files[$f['claim_id']][] = $f;
+    foreach ($rows as &$r) $r['files'] = $files[$r['id']] ?? [];
+    return $rows;
+}
+
+function claimFile(PDO $db, array $u, int $fileId): array {
+    need($u, 'admin', 'sales');
+    $f = run($db, 'SELECT f.name,f.mime,f.data,c.user_id FROM claim_files f JOIN claims c ON c.id=f.claim_id WHERE f.id=?', [$fileId])->fetch();
+    // Someone else's bill looks exactly like a bill that does not exist.
+    if (!$f || ($u['role'] === 'sales' && $f['user_id'] !== $u['id'])) throw new AppError('Bill not found.', 404);
+    return $f;
 }
 
 // ---- company details printed on invoices ----

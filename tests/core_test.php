@@ -9,7 +9,7 @@ $db = connect([
     'pass' => getenv('TEST_PASS') ?: 't',
 ]);
 $db->exec('SET FOREIGN_KEY_CHECKS=0');
-foreach (['login_fails','settings','stock_log','payments','request_lines','requests','items','users'] as $t) $db->exec("DROP TABLE IF EXISTS `$t`");
+foreach (['claim_files','claims','login_fails','settings','stock_log','payments','request_lines','requests','items','users'] as $t) $db->exec("DROP TABLE IF EXISTS `$t`");
 $db->exec('SET FOREIGN_KEY_CHECKS=1');
 install($db);
 
@@ -91,13 +91,40 @@ check($one($sales,$r1)['balance'] === 48000, 'part payment leaves a balance');
 paymentAdd($db, $admin, $r1, 48000, 'cash');
 check($one($sales,$r1)['pay_status'] === 'paid', 'paid in full');
 
-$s = stats($db, $admin);
-check($s['approved_count'] === 2 && $s['sales_total'] === 48249 + 11800, 'admin totals');
-check($s['outstanding'] === 11800, 'outstanding is what is still owed');
-check(count($s['low_stock']) === 2, 'items at or below alert level are listed');
-check(stats($db, $sales)['sales_total'] === 48249, 'sales totals cover only own sales');
 check(count(stockLog($db, $inv)) >= 5, 'stock changes are logged');
 refused(403, fn() => stockLog($db, $sales), 'sales cannot read the stock log');
+
+// ---- reimbursements ----
+$png = base64_encode(base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpUVwAAAABJRU5ErkJggg=='));
+$claim = fn(array $more = []) => $more + ['category'=>'Fuel','amount'=>45000,'spent_on'=>date('Y-m-d'),'note'=>'Delivery run','files'=>[['name'=>'bill.png','data'=>$png]]];
+refused(403, fn() => claimCreate($db, $inv, $claim()), 'inventory cannot claim');
+refused(422, fn() => claimCreate($db, $sales, $claim(['files'=>[]])), 'a bill is required');
+refused(422, fn() => claimCreate($db, $sales, $claim(['files'=>[['name'=>'x.png','data'=>base64_encode('<script>alert(1)</script>')]]])), 'file type is read from its bytes, not its name');
+refused(422, fn() => claimCreate($db, $sales, $claim(['files'=>[['name'=>'a.pdf','data'=>base64_encode('%PDF-' . str_repeat('a', 3 * 1024 * 1024))]]])), 'bill over 3 MB refused');
+refused(422, fn() => claimCreate($db, $sales, $claim(['spent_on'=>date('Y-m-d', strtotime('+1 day'))])), 'date cannot be in the future');
+refused(422, fn() => claimCreate($db, $sales, $claim(['amount'=>0])), 'amount must be positive');
+refused(422, fn() => claimCreate($db, $sales, $claim(['category'=>'Nope'])), 'unknown category');
+check((int)$db->query('SELECT COUNT(*) FROM claims')->fetchColumn() === 0, 'refused claims leave nothing behind');
+$c1 = claimCreate($db, $sales, $claim());
+$list = claimsList($db, $sales);
+check(count($list) === 1 && $list[0]['files'][0]['mime'] === 'image/png' && !isset($list[0]['files'][0]['data']), 'claim lists its bill without the bytes');
+check(claimsList($db, $sales2) === [] && count(claimsList($db, $admin)) === 1, 'sales sees only own claims, admin all');
+refused(403, fn() => claimsList($db, $inv), 'inventory cannot read claims');
+$f = $list[0]['files'][0]['id'];
+check(claimFile($db, $sales, $f)['data'] === base64_decode($png) && claimFile($db, $admin, $f)['mime'] === 'image/png', 'owner and admin can open the bill');
+refused(404, fn() => claimFile($db, $sales2, $f), 'another person cannot open the bill');
+refused(403, fn() => claimFile($db, $inv, $f), 'inventory cannot open bills');
+refused(403, fn() => claimDecide($db, $sales, $c1, 'approved'), 'cannot approve own claim');
+refused(409, fn() => claimDecide($db, $admin, $c1, 'paid'), 'cannot pay before approval');
+claimDecide($db, $admin, $c1, 'approved');
+refused(409, fn() => claimDecide($db, $admin, $c1, 'approved'), 'cannot approve twice');
+refused(409, fn() => claimDecide($db, $sales, $c1, 'cancelled'), 'cannot cancel an approved claim');
+claimDecide($db, $admin, $c1, 'paid');
+check(claimsList($db, $sales)[0]['status'] === 'paid', 'claim is paid');
+$c2 = claimCreate($db, $sales, $claim());
+refused(422, fn() => claimDecide($db, $admin, $c2, 'rejected', ''), 'claim rejection needs a reason');
+refused(403, fn() => claimDecide($db, $sales2, $c2, 'cancelled'), 'cannot cancel another person\'s claim');
+claimDecide($db, $sales, $c2, 'cancelled');
 
 refused(403, fn() => settingsSave($db, $inv, ['company'=>'x']), 'only admin edits company details');
 settingsSave($db, $admin, ['company'=>'Valencia','address'=>'Road','gstin'=>'G1']);

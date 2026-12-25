@@ -84,4 +84,29 @@ CREATE TABLE IF NOT EXISTS login_fails (
   KEY (ip, at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-INSERT IGNORE INTO settings (k, v) VALUES ('invoice_no', '0')
+INSERT IGNORE INTO settings (k, v) VALUES ('invoice_no', '0');
+
+CREATE TABLE IF NOT EXISTS claims (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  category VARCHAR(20) NOT NULL,
+  amount BIGINT NOT NULL,
+  spent_on DATE NOT NULL,
+  note VARCHAR(500) NOT NULL,
+  status VARCHAR(10) NOT NULL DEFAULT 'pending',
+  reason VARCHAR(300) NOT NULL DEFAULT '',
+  decided_by INT NULL,
+  decided_at TIMESTAMP NULL DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Bills are kept in the database: private, and backed up with everything else.
+CREATE TABLE IF NOT EXISTS claim_files (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  claim_id INT NOT NULL,
+  name VARCHAR(150) NOT NULL,
+  mime VARCHAR(30) NOT NULL,
+  data MEDIUMBLOB NOT NULL,
+  FOREIGN KEY (claim_id) REFERENCES claims(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
